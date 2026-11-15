@@ -8,19 +8,70 @@ import { useGeographic } from "ol/proj.js";
 import VectorLayer from "ol/layer/Vector.js";
 import VectorSource from "ol/source/Vector.js";
 import { GeoJSON } from "ol/format.js";
-import { Point } from "ol/geom.js";
+import { Point, Polygon } from "ol/geom.js";
 import type { Coordinate } from "ol/coordinate.js";
 import { Fill, Stroke, Style } from "ol/style.js";
 import CircleStyle from "ol/style/Circle.js";
+import TileLayer from "ol/layer/Tile.js";
+import { OSM } from "ol/source.js";
 
 useGeographic();
 
-let countryLayer = new VectorLayer({
-  source: new VectorSource({
-    url: "/geojson/verden.geojson",
-    format: new GeoJSON(),
-  }),
+const backgroundLayer = new TileLayer({ source: new OSM() });
+const countrySource = new VectorSource({
+  url: "/geojson/verden.geojson",
+  format: new GeoJSON(),
 });
+const countryLayer = new VectorLayer({
+  source: countrySource,
+  style: (feature) => {
+    return new Style({
+      stroke: new Stroke({ color: "black", width: 2 }),
+      fill: new Fill({
+        color: `rgb(255 255 255 / 5%)`,
+      }),
+    });
+  },
+});
+
+const gridSource = new VectorSource();
+const gridLayer = new VectorLayer({
+  source: gridSource,
+  style: (feature) => {
+    const { smitteantall } = feature.getProperties();
+    const saturation = Math.min(smitteantall || 0, 50) + 1;
+    return new Style({
+      fill: smitteantall
+        ? new Fill({
+            color: `rgb(255 128 128 / ${saturation}%)`,
+          })
+        : undefined,
+    });
+  },
+});
+
+const grid = new Array<Feature>();
+for (let x = -180; x < 180; x += 2) {
+  for (let y = -90; y < 90; y += 2) {
+    const rute = new Polygon([
+      [
+        [x, y],
+        [x + 2, y],
+        [x + 2, y + 2],
+        [x, y + 2],
+        [x, y],
+      ],
+    ]);
+    grid.push(
+      new Feature({
+        smitteantall: 0,
+        geometry: rute,
+      }),
+    );
+  }
+}
+gridSource.addFeatures(grid);
+
 const map = new Map({
   view: new View({
     center: [0, 20],
@@ -77,6 +128,7 @@ function VirusWorldMap({
   const [fokusLand, setFokusLand] = useState<Feature>();
   const [valgtLand, setValgtLand] = useState<Feature>();
   const [smittePosisjon, setSmittePosisjon] = useState<Coordinate>();
+  const [smitte, setSmitte] = useState(0);
 
   const smitteSource = useMemo(() => new VectorSource({}), []);
   const smitteLayer = useMemo(
@@ -84,12 +136,11 @@ function VirusWorldMap({
       new VectorLayer({
         source: smitteSource,
         style: (feature, resolution) => {
-          console.log({ resolution });
           return new Style({
             image: new CircleStyle({
-              stroke: new Stroke({ width: 2, color: "white" }),
-              fill: new Fill({ color: "maroon" }),
-              radius: 15000 / resolution,
+              stroke: undefined,
+              fill: new Fill({ color: "rgba(128, 0, 0, 0.5)" }),
+              radius: 5000 / resolution,
             }),
           });
         },
@@ -100,7 +151,7 @@ function VirusWorldMap({
   useEffect(() => {
     overlay.setElement(overlayRef.current!);
 
-    map.setLayers([countryLayer, smitteLayer]);
+    map.setLayers([backgroundLayer, countryLayer, gridLayer, smitteLayer]);
     map.setTarget(mapRef.current!);
     map.on("pointermove", (e) => {
       const features = map.getFeaturesAtPixel(e.pixel);
@@ -113,9 +164,50 @@ function VirusWorldMap({
       }
     });
     map.addOverlay(overlay);
+    smitteSource.on("addfeature", () =>
+      setSmitte(smitteSource.getFeatures().length),
+    );
+    setInterval(() => {
+      const smitteListe = smitteSource.getFeatures();
+      const nySmitte = new Array<Feature>();
+      console.log("Start smitte");
+      const prikkerSomSkalFjernes = new Set<Feature>();
+      for (const smitte of smitteListe) {
+        const coordinates: Coordinate = (
+          smitte.getGeometry() as Point
+        ).getCoordinates();
+        const newCoordinates = [
+          coordinates[0]! + Math.random() - 0.5,
+          coordinates[1]! + Math.random() - 0.5,
+        ];
+
+        const countries = gridSource.getFeaturesAtCoordinate(
+          newCoordinates,
+        ) as Feature[];
+        if (countries.length > 0) {
+          for (const rute of countries) {
+            const properties = rute.getProperties();
+            const smitteantall = (properties.smitteantall || 0) + 1;
+            rute.setProperties({ smitteantall });
+            const smitteprikker: Set<Feature> =
+              properties.smitteprikker || new Set<Feature>();
+            if (smitteantall <= 100) {
+              const feature = new Feature(new Point(newCoordinates));
+              nySmitte.push(feature);
+              smitteprikker.add(feature);
+              rute.setProperties({ smitteprikker });
+            } else {
+              smitteprikker.forEach((p) => prikkerSomSkalFjernes.add(p));
+            }
+          }
+        }
+      }
+      smitteSource.removeFeatures([...prikkerSomSkalFjernes]);
+      smitteSource.addFeatures(nySmitte);
+      console.log("Ferdig smitte smitte");
+    }, 5000);
   }, []);
   function handleStartGame(e: MapBrowserEvent) {
-    console.log("test");
     const features = map.getFeaturesAtPixel(e.pixel);
     if (features.length === 1) {
       setValgtLand(features[0] as Feature);
@@ -153,6 +245,17 @@ function VirusWorldMap({
           <VirusForm valgtLand={valgtLand} onSubmitVirus={handleSubmitVirus} />
         )}
       </dialog>
+      <footer
+        style={{
+          outline: "1px solid black",
+          position: "absolute",
+          right: 0,
+          bottom: 0,
+          zIndex: 2,
+        }}
+      >
+        Smitte: {smitteSource.getFeatures().length}
+      </footer>
     </div>
   );
 }
